@@ -83,6 +83,10 @@ object DiscordPresence {
         "NSMBPS301" to "https://raw.githubusercontent.com/jpolo1224/nsmbw-ps3/main/art/discord.png",
         // Super Mario 3D Land, the PS3 port
         "SM3LPS301" to "https://raw.githubusercontent.com/jpolo1224/3dland-ps3/main/art/discord.png",
+        // Super Mario Galaxy 2, the PS3 port
+        "SMG2PS301" to "https://raw.githubusercontent.com/jpolo1224/smg2-ps3/main/art/discord.png",
+        // Sonic and the Black Knight, the PS3 port
+        "SBKPS3001" to "https://raw.githubusercontent.com/jpolo1224/sbk-ps3/main/art/discord.png",
     )
 
     /** The picture for a game on Discord and in the friends list: its own, or the Cover Source's. */
@@ -225,6 +229,47 @@ object DiscordPresence {
         }.onFailure { Log.w(TAG, "ipc send($what) failed: ${it.message}") }
     }
 
+    /** What a running game says about itself: a short line, a longer one, and how many of how many players. */
+    private data class GameStatus(val text: String, val details: String, val players: Int, val max: Int)
+
+    private var lastGameStatus: GameStatus? = null
+
+    /** Discord shows a player count only for a party, and a party needs an id. It says nothing. */
+    private val gameParty = "game-" + java.util.UUID.randomUUID()
+
+    /**
+     * The status a game wrote for itself, or null. Any game can: it writes presence.txt next to its
+     * EBOOT.BIN, as UTF-8 lines, whenever something changes, and once when it starts:
+     *
+     *     text=Playing!
+     *     details=v1.5.1 - Character Select, Day Night Cycle
+     *     players=3
+     *     max=16
+     *
+     * Discord gives text one row, with "(3 of 16)" behind it, and lets details run over several.
+     * All but text may be left out. A file from before this app was started is a leftover.
+     */
+    private fun gameStatus(): GameStatus? {
+        val serial = MainActivityRuntime.currentGame.value?.serial?.takeIf { GAME_ID.matches(it) } ?: return null
+        return runCatching {
+            val file = java.io.File(com.armsx3.core.ARMSX3.rootDirectory, "config/dev_hdd0/game/$serial/USRDIR/presence.txt")
+            val started = System.currentTimeMillis() -
+                (android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
+            // Cards keep times in steps of two seconds.
+            if (!file.isFile || file.length() !in 1..4096 || file.lastModified() < started - 2000) return null
+            val lines = file.readLines().associate { it.substringBefore('=').trim() to it.substringAfter('=', "").trim() }
+            fun line(key: String) = lines[key].orEmpty().filter { !it.isISOControl() }.take(RA_STATE_MAX)
+            // Discord turns down the whole status for a line of one character.
+            val text = line("text").takeIf { it.length >= 2 } ?: return null
+            val details = line("details").takeIf { it.length >= 2 }.orEmpty()
+            val players = lines["players"]?.toIntOrNull() ?: 0
+            val max = lines["max"]?.toIntOrNull() ?: 0
+            if (players in 1..max && max <= 1000) GameStatus(text, details, players, max) else GameStatus(text, details, 0, 0)
+        }.getOrNull()
+    }
+
+    private val GAME_ID = Regex("[A-Z0-9]{9}")
+
     // Last RA line published, so the poll below only re-pushes when it actually changes.
     private var lastRaPresence = ""
 
@@ -277,13 +322,19 @@ object DiscordPresence {
     }
 
     /**
-     * A remote play session with both players in it, on either device. While there is one, Discord
-     * reads "Playing remote play (2 of 2)" under the game, and both devices publish the same [id]
+     * A remote play session with a friend in it, on any of the devices. [players] of [most] are in. While there is one, Discord
+     * reads "Playing remote play (2 of 4)" under the game, and all devices publish the same [id]
      * so Discord knows they are together. [hostGame] and [hostSerial] are the host's game, for the
      * friend's device, which runs no game of its own; on the host they stay null and it publishes
      * its own game as usual. Nobody's name or device goes into it.
      */
-    data class RemotePlayParty(val id: String, val hostGame: String? = null, val hostSerial: String = "")
+    data class RemotePlayParty(
+        val id: String,
+        val hostGame: String? = null,
+        val hostSerial: String = "",
+        val players: Int = 2,
+        val most: Int = 2,
+    )
 
     val remotePlay = mutableStateOf<RemotePlayParty?>(null)
 
@@ -388,6 +439,8 @@ object DiscordPresence {
     private fun pushPresence() {
         val game = MainActivityRuntime.currentGame.value
         lastRaPresence = raPresence()
+        val own = gameStatus()
+        lastGameStatus = own
         val party = remotePlay.value
         val hostGame = party?.hostGame
         if (party != null && hostGame != null) {
@@ -399,6 +452,8 @@ object DiscordPresence {
                 putString(DiscordIpc.DATA_COVER, coverOrLogo(DiscordFriend("", hostGame, party.hostSerial, "").coverUrl))
                 putString(DiscordIpc.DATA_RA, "")
                 putString(DiscordIpc.DATA_PARTY, party.id)
+                putInt(DiscordIpc.DATA_PLAYERS, party.players)
+                putInt(DiscordIpc.DATA_MOST_PLAYERS, party.most)
                 putBoolean(DiscordIpc.DATA_SHOW_GAME, showGameInStatus)
             })
             return
@@ -407,8 +462,18 @@ object DiscordPresence {
             putString(DiscordIpc.DATA_SERIAL, game?.serial.orEmpty())
             putString(DiscordIpc.DATA_TITLE, game?.let { it.displayTitle(false) }.orEmpty())
             putString(DiscordIpc.DATA_COVER, coverOrLogo(game?.let { g -> g.serial?.let { HOMEBREW_PICTURES[it] } ?: g.coverUrl }))
-            putString(DiscordIpc.DATA_RA, lastRaPresence)
-            putString(DiscordIpc.DATA_PARTY, party?.id.orEmpty())
+            // The game's own line where it leaves one, else the RetroAchievements one.
+            // Remote play's line takes its place while friends are in.
+            putString(DiscordIpc.DATA_RA, if (party != null) "" else own?.text ?: lastRaPresence)
+            putString(DiscordIpc.DATA_PARTY, party?.id ?: own?.takeIf { it.max > 0 }?.let { gameParty }.orEmpty())
+            if (party != null) {
+                putInt(DiscordIpc.DATA_PLAYERS, party.players)
+                putInt(DiscordIpc.DATA_MOST_PLAYERS, party.most)
+            } else if (own != null) {
+                putString(DiscordIpc.DATA_DETAILS, own.details)
+                putInt(DiscordIpc.DATA_PLAYERS, own.players)
+                putInt(DiscordIpc.DATA_MOST_PLAYERS, own.max)
+            }
             putBoolean(DiscordIpc.DATA_SHOW_GAME, showGameInStatus)
         })
     }
@@ -694,7 +759,7 @@ object DiscordPresence {
 
                 if (s == CONNECTED && ++sinceRaCheck >= RA_REPUSH_SECONDS) {
                     sinceRaCheck = 0
-                    if (raPresence() != lastRaPresence) pushPresence()
+                    if (raPresence() != lastRaPresence || gameStatus() != lastGameStatus) pushPresence()
                 }
 
                 error.value = if (s == FAILED) snap.getString(DiscordIpc.DATA_ERROR) else null

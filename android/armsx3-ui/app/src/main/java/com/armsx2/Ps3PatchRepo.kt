@@ -993,7 +993,63 @@ object Ps3PatchRepo {
             appVersion = "All",
             sinceRevision = 35,
         ),
-    ) + tlouBundled() + unchartedBundled()
+        // SKYRIM LEGENDARY EDITION, BLUS31202 -- ours. Rooms with a lot of effects (The Bee and Barb,
+        // Northwatch Keep) could freeze when two SPU tasks reported back in the wrong order; the game
+        // now reuses its shader states in order. See canary_patches.yml.
+        Bundled(
+            hash = "PPU-ce80647b91654477032788d990641cde6412a74f",
+            name = "ARMSX3 interior freeze fix",
+            serial = "BLUS31202",
+            appVersion = "01.00",
+            sinceRevision = 37,
+        ),
+        // Same game -- ours. A full draw list goes on in a second buffer without repeating its shader,
+        // and the first draw in it crashed (Northwatch Keep, Broken Oar Grotto).
+        Bundled(
+            hash = "PPU-ce80647b91654477032788d990641cde6412a74f",
+            name = "ARMSX3 draw list fix",
+            serial = "BLUS31202",
+            appVersion = "01.00",
+            sinceRevision = 38,
+        ),
+        // Same game -- ours. The main menu used a record's number as its address when it came up before the
+        // game's data was loaded, and its picture was red or dark.
+        Bundled(
+            hash = "PPU-ce80647b91654477032788d990641cde6412a74f",
+            name = "ARMSX3 red main menu fix",
+            serial = "BLUS31202",
+            appVersion = "01.00",
+            sinceRevision = 38,
+        ),
+    ) + tlouBundled() + unchartedBundled() + unleashedBundled() + romset3Bundled() + sailorZombieBundled()
+
+    /**
+     * cAm romset 3.0 has the controls inside the programs, and its four Tekkens have Coin and TEST the
+     * other way round from every other game; Tekken 6 and Bloodline also stop the emulator when TEST is
+     * left. The hashes are the 3.0 programs', so romset 2.0 is untouched.
+     * Made by tools/arcade/gen_romset3_patches.py.
+     */
+    private fun romset3Bundled(): List<Bundled> {
+        val buttons = "Arcade: L3 = Coin, Back = TEST (romset 3.0)"
+        val exit = "Arcade: leaving TEST restarts the game (romset 3.0)"
+        return listOf(
+            Triple("PPU-0a2f16b80db7689cf2b91470134bece46fc91028", "T6AR00000", listOf(buttons)),
+            Triple("PPU-0b25292db82fa4934ea211b6f16777a08a8874c8", "T6AR00000", listOf(buttons, exit)),
+            Triple("PPU-3ca3dba00961439b05bd52a4c8d41bdff783ba0e", "T6BR00000", listOf(buttons)),
+            Triple("PPU-243d55fa74b61045ab77584a55329f7236f57790", "T6BR00000", listOf(buttons, exit)),
+            Triple("PPU-c83cd614439bcf49c4b2da5eab236de9ce2bba4c", "TTT2A0000", listOf(buttons)),
+            Triple("PPU-9e631a703acbba371a3c4639d71086bd9cb7fb82", "TTT2U0000", listOf(buttons)),
+        ).flatMap { (hash, serial, names) -> names.map { Bundled(hash, it, serial, "All", 40) } }
+    }
+
+    /**
+     * Sailor Zombie creates its SPU job queues with busy waiting on, which keeps idle SPUs polling: free on a
+     * PS3, a CPU core's work here. Its frame rate patches are switched by com.armsx3.SailorZombiePace, not here.
+     * Made by tools/arcade/gen_szakb_patches.py.
+     */
+    private fun sailorZombieBundled(): List<Bundled> = com.armsx3.SailorZombiePace.old.map {
+        Bundled(it, com.armsx3.SailorZombiePace.QUEUES, com.armsx3.SailorZombiePace.ID, "All", 40)
+    }
 
     /**
      * THE LAST OF US -- RPCS3's own patches, the ones its wiki marks highly recommended: they
@@ -1078,6 +1134,22 @@ object Ps3PatchRepo {
         ).flatten()
     }
 
+    /**
+     * SONIC UNLEASHED -- illusion's two patches that take work off the SPUs, at the cost of the moving
+     * shadows and the real-time reflections. The SPUs are what holds this game back, most of all in the
+     * hubs. The discs have them on 01.02 only: 01.00 has another executable, without these patches.
+     *
+     * Names, hashes, serials and versions as in RPCS3's database of 12-27.
+     */
+    private fun unleashedBundled(): List<Bundled> = listOf(
+        Triple("PPU-c2911b4248ca2090819299f90d1a2d37f50fd5a8", "BLUS30244", "01.02"),
+        Triple("PPU-dfe27b6a57f3fd01f310e402e97a297836b46ceb", "BLES00425", "01.02"),
+        Triple("PPU-88b57d524597bbee38df3a452eb0e86c5e789f73", "NPUB31204", "All"),
+        Triple("PPU-d0bf7a33f1763725609feaa87e0e4d18ab9e8acd", "NPEB01347", "All"),
+    ).flatMap { (hash, serial, version) ->
+        listOf("Disable Dynamic Shadows", "Disable Real-time Reflections").map { Bundled(hash, it, serial, version, 39) }
+    }
+
     private const val BUNDLED_ASSET = "canary_patches.yml"
 
     /**
@@ -1085,7 +1157,7 @@ object Ps3PatchRepo {
      * install re-imports and enables the new ones. Not a timestamp: it has to be
      * something a diff of this file makes obvious.
      */
-    private const val BUNDLED_REVISION = 36
+    private const val BUNDLED_REVISION = 40
 
     private const val PREFS_NAME = "ARMSX2"
     private const val KEY_BUNDLED_REVISION = "ps3_bundled_patch_revision"

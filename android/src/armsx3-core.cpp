@@ -611,6 +611,9 @@ static bool armsx3_write_frame(const std::string &path) {
 // readings over the time between them, as the overlay does, for the second screen's FPS.
 static std::atomic<u64> g_presented_frames{0};
 
+// Whether the frame being presented is the game's own (RSXDisplayEngine.cpp)
+extern atomic_t<bool> g_rsx_presenting_guest_frame;
+
 struct GraphicsFrame : GSFrameBase {
   mutable ANativeWindow *activeNativeWindow = nullptr;
   mutable int width = 0;
@@ -773,7 +776,8 @@ struct GraphicsFrame : GSFrameBase {
     //
     // The range goes with the average because a title holding 60 and one averaging 60 by
     // alternating 50 and 70 are different problems, and for a rhythm game very different ones.
-    {
+    // Popups and overlays present the last picture again to animate: not the game's frames either.
+    if (g_rsx_presenting_guest_frame.observe()) {
       const u64 now = get_system_time();
 
       m_frames_since_log++;
@@ -3215,11 +3219,18 @@ static std::string armsx3_strip_config_keys(const std::string &yaml,
 }
 
 u64 cellpad_read_count(u32 port_no);
+extern atomic_t<bool> g_usio_input_active; // usio.cpp
 
 // How many times the game has read this pad port (cellPadGetData and friends), for the input
 // layer's pacing: a button change is held until the game has read it once. -1 for a bad port.
 extern "C" long long _armsx3_padReadCount(int port) {
   if (port < 0 || port >= CELL_PAD_MAX_PORT_NUM) {
+    return -1;
+  }
+
+  // The arcade games read the I/O board, so cellPad reads say nothing about what they have seen.
+  // -1 keeps the fixed 40 ms hold for them. (From cAmSX3 by Psy3d.)
+  if (g_usio_input_active) {
     return -1;
   }
 
